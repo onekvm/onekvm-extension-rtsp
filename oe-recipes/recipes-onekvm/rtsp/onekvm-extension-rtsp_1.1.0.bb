@@ -16,7 +16,7 @@ DEPENDS = "json-c live555 openssl"
 ONEKVM_EXTENSION_ID = "rtsp"
 ONEKVM_EXTENSION_API_VERSION = "2"
 ONEKVM_EXTENSION_MANIFEST_TEMPLATE = "${S}/manifest.json.in"
-RDEPENDS:${PN} += "onekvm-core (>= 0.1.0-r1)"
+RDEPENDS:${PN} += "onekvm-core (>= 0.1.0-r1) onekvm-extension-dedicated-account"
 
 EXTRA_OECMAKE += " \
     -DCMAKE_INSTALL_PREFIX=${ONEKVM_EXTENSION_ROOT} \
