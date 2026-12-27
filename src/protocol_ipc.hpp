@@ -24,6 +24,15 @@ struct VideoInfo {
   std::uint16_t height = 0;
   std::uint32_t duration_us = 0;
   bool audio_available = true;
+
+  bool Supported() const {
+    return (codec == Codec::kH264 || codec == Codec::kH265) && width != 0 &&
+           height != 0 && duration_us != 0;
+  }
+
+  bool SameTracks(const VideoInfo &other) const {
+    return codec == other.codec && audio_available == other.audio_available;
+  }
 };
 
 struct VideoProfile {

@@ -15,7 +15,7 @@ stream directly and supports both H.264 and H.265 modes.
 - H.264 and H.265 RTSP video
 - Configurable listen address, TCP port, and RTSP path
 - Optional username and password authentication
-- Frame-rate, quality-budget, maximum-bitrate, QP, and GOP controls
+- Requested frame rate, quality budget, maximum bitrate, QP, and GOP
 - Direct use of OneKVM's encoded video capability without a software
   decode/re-encode step
 
@@ -50,7 +50,11 @@ the bind address to one reachable by your client, connect to:
 rtsp://<your-onekvm-host>:8554/onekvm
 ```
 
-The default video mode is H.264 at up to 60 FPS. A maximum bitrate of `0`, QP
+The default request is H.264 at 60 FPS. When the device shares its main
+encoder, RTSP uses that encoder's active codec and frame rate. Select H.264
+or H.265 and the frame rate limit in the device video settings to change
+them for all clients sharing the stream. Reconnect after switching codecs.
+A maximum bitrate of `0`, QP
 values of `0`, and a GOP value of `0` leave those encoder choices automatic.
 The quality budget scales the video resources available to this consumer from
 0.1 to 1.0.
@@ -64,6 +68,13 @@ security as HTTPS; use a private network or VPN for remote access.
 The C++20 runtime uses Live555 for RTSP transport and subscribes to OneKVM's
 `video.encoded` capability. Extension lifecycle hooks start or stop the server
 without adding protocol code to OneKVM Core.
+
+Viewers share one encoded video subscription. Each client has its own RTP
+stream and starts on a complete keyframe, including when another viewer is
+already playing. All NAL units in a picture share an RTP timestamp.
+Core paces the live video.
+The two-picture queue finishes any picture already on the wire. After a queue
+overrun, the server requests a keyframe and resumes from that point.
 
 ## Development
 

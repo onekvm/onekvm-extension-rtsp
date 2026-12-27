@@ -1,0 +1,7 @@
+The OneKVM RTSP extension is licensed under GPL-3.0-only. See LICENSE.
+
+The packaged executable includes the LIVE555 Streaming Media libraries.
+Copyright (c) 1996-2026 Live Networks, Inc. All rights reserved.
+The libraries are available under the GNU Lesser General Public License
+version 3 or later. See LICENSES/live555-LGPL-3.0.txt and LICENSE.
+https://www.live555.com/liveMedia/

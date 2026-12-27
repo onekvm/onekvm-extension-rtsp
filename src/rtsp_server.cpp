@@ -1,5 +1,6 @@
 #include "rtsp_server.hpp"
 #include "socket_activation.hpp"
+#include "video_queue.hpp"
 
 #include <BasicUsageEnvironment.hh>
 #include <GroupsockHelper.hh>
@@ -25,12 +26,12 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace onekvm::rtsp {
 namespace {
 
-constexpr std::size_t kMaxQueuedAccessUnits = 2;
 constexpr std::size_t kMaxQueuedAudioPackets = 8;
 constexpr unsigned kEstimatedBitrateKbps = 20000;
 constexpr unsigned kEstimatedAudioBitrateKbps = 128;
@@ -254,11 +255,8 @@ public:
       std::lock_guard lock(mutex_);
       if (refs_ > 0)
         stop = --refs_ == 0;
-      if (stop) {
-        video_.clear();
+      if (stop)
         audio_.clear();
-        queued_access_units_ = 0;
-      }
     }
     if (stop)
       subscription_->Stop();
@@ -266,16 +264,12 @@ public:
 
   void BindVideo(UsageEnvironment *env, EventTriggerId trigger, void *client) {
     std::lock_guard lock(mutex_);
-    video_env_ = env;
-    video_trigger_ = trigger;
-    video_client_ = client;
+    video_.emplace(client, VideoReader{env, trigger, {}});
   }
 
-  void ClearVideo() {
+  void ClearVideo(void *client) {
     std::lock_guard lock(mutex_);
-    video_env_ = nullptr;
-    video_trigger_ = 0;
-    video_client_ = nullptr;
+    video_.erase(client);
   }
 
   void BindAudio(UsageEnvironment *env, EventTriggerId trigger, void *client) {
@@ -292,15 +286,10 @@ public:
     audio_client_ = nullptr;
   }
 
-  bool PopVideo(NalPacket &packet) {
+  bool PopVideo(void *client, NalPacket &packet) {
     std::lock_guard lock(mutex_);
-    if (video_.empty())
-      return false;
-    packet = std::move(video_.front());
-    video_.pop_front();
-    if (packet.end_access_unit && queued_access_units_ > 0)
-      --queued_access_units_;
-    return true;
+    auto it = video_.find(client);
+    return it != video_.end() && it->second.queue.Pop(packet);
   }
 
   bool PopAudio(NalPacket &packet) {
@@ -315,35 +304,34 @@ public:
   void RequestKeyFrame() { subscription_->RequestKeyFrame(); }
 
 private:
+  struct VideoReader {
+    UsageEnvironment *env;
+    EventTriggerId trigger;
+    VideoQueue queue;
+  };
+
   void Notify() {
     std::lock_guard lock(mutex_);
-    if (video_env_ != nullptr)
-      video_env_->taskScheduler().triggerEvent(video_trigger_, video_client_);
+    for (const auto &[client, reader] : video_)
+      reader.env->taskScheduler().triggerEvent(reader.trigger, client);
     if (audio_env_ != nullptr)
       audio_env_->taskScheduler().triggerEvent(audio_trigger_, audio_client_);
   }
 
   void EnqueueVideo(std::vector<NalPacket> packets) {
-    if (packets.empty())
-      return;
-    std::lock_guard lock(mutex_);
-    const bool keyframe = packets.front().keyframe;
-    if (keyframe) {
-      video_.clear();
-      queued_access_units_ = 0;
-    } else if (queued_access_units_ >= kMaxQueuedAccessUnits &&
-               !video_.empty() && video_.front().keyframe) {
-      return;
+    bool request = false;
+    {
+      std::lock_guard lock(mutex_);
+      // Only duplicate the descriptors. All readers retain the same Core
+      // lease, and a single reader takes the original vector without a copy.
+      auto left = video_.size();
+      for (auto &[client, reader] : video_) {
+        if (reader.queue.Push(--left == 0 ? std::move(packets) : packets))
+          request = true;
+      }
     }
-    while (queued_access_units_ >= kMaxQueuedAccessUnits && !video_.empty()) {
-      const bool end = video_.front().end_access_unit;
-      video_.pop_front();
-      if (end)
-        --queued_access_units_;
-    }
-    for (auto &packet : packets)
-      video_.push_back(std::move(packet));
-    ++queued_access_units_;
+    if (request)
+      RequestKeyFrame();
   }
 
   void EnqueueAudio(NalPacket packet) {
@@ -360,12 +348,8 @@ private:
   std::unique_ptr<MediaSubscription> subscription_;
   std::mutex mutex_;
   int refs_ = 0;
-  std::deque<NalPacket> video_;
+  std::unordered_map<void *, VideoReader> video_;
   std::deque<NalPacket> audio_;
-  std::size_t queued_access_units_ = 0;
-  UsageEnvironment *video_env_ = nullptr;
-  EventTriggerId video_trigger_ = 0;
-  void *video_client_ = nullptr;
   UsageEnvironment *audio_env_ = nullptr;
   EventTriggerId audio_trigger_ = 0;
   void *audio_client_ = nullptr;
@@ -379,49 +363,71 @@ public:
 
   bool LastNalEndsAccessUnit() const { return last_nal_ends_access_unit_; }
 
-  void RequestKeyFrame() { hub_.RequestKeyFrame(); }
-
 protected:
   QueueSource(UsageEnvironment &env, EncodedHub &hub)
-      : FramedSource(env), hub_(hub) {
-    event_trigger_ = envir().taskScheduler().createEventTrigger(DeliverFrame0);
-    hub_.BindVideo(&envir(), event_trigger_, this);
-    hub_.Retain();
-  }
+      : FramedSource(env), hub_(hub) {}
 
-  ~QueueSource() override {
-    hub_.ClearVideo();
-    envir().taskScheduler().deleteEventTrigger(event_trigger_);
-    hub_.Release();
-  }
+  ~QueueSource() override { Unbind(); }
 
 private:
   static void DeliverFrame0(void *client_data) {
     static_cast<QueueSource *>(client_data)->DeliverFrame();
   }
 
-  void doGetNextFrame() override { DeliverFrame(); }
+  void doGetNextFrame() override {
+    // SETUP may precede PLAY by an arbitrary interval. A paused or idle
+    // session must not pin pictures or cause repeated keyframe requests.
+    if (event_trigger_ == 0) {
+      event_trigger_ = envir().taskScheduler().createEventTrigger(DeliverFrame0);
+      if (event_trigger_ == 0) {
+        handleClosure();
+        return;
+      }
+      hub_.BindVideo(&envir(), event_trigger_, this);
+      hub_.Retain();
+      hub_.RequestKeyFrame();
+    }
+    DeliverFrame();
+  }
+
+  void doStopGettingFrames() override {
+    FramedSource::doStopGettingFrames();
+    Unbind();
+  }
+
+  void Unbind() {
+    if (event_trigger_ == 0)
+      return;
+    hub_.ClearVideo(this);
+    envir().taskScheduler().deleteEventTrigger(event_trigger_);
+    event_trigger_ = 0;
+    last_nal_ends_access_unit_ = true;
+    hub_.Release();
+  }
 
   void DeliverFrame() {
     if (!isCurrentlyAwaitingData())
       return;
     NalPacket packet;
-    if (!hub_.PopVideo(packet))
+    if (!hub_.PopVideo(this, packet))
       return;
     fFrameSize = static_cast<unsigned>(
         std::min<std::size_t>(packet.size, fMaxSize));
     fNumTruncatedBytes = static_cast<unsigned>(packet.size - fFrameSize);
     std::memcpy(fTo, packet.data, fFrameSize);
-    gettimeofday(&fPresentationTime, nullptr);
-    fDurationInMicroseconds =
-        packet.duration_us == 0 ? 16667 : packet.duration_us;
+    // One RTP timestamp covers all parameter sets and slices of the picture.
+    // Core already paces live frames. Live555 would apply a non-zero duration
+    // to every NAL and make a multi-slice picture take several frame periods.
+    if (last_nal_ends_access_unit_)
+      gettimeofday(&fPresentationTime, nullptr);
+    fDurationInMicroseconds = 0;
     last_nal_ends_access_unit_ = packet.end_access_unit;
     FramedSource::afterGetting(this);
   }
 
   EncodedHub &hub_;
   EventTriggerId event_trigger_ = 0;
-  bool last_nal_ends_access_unit_ = false;
+  bool last_nal_ends_access_unit_ = true;
 };
 
 class OpusSource final : public FramedSource {
@@ -478,8 +484,6 @@ public:
     return new H264AccessUnitFramer(env, source);
   }
 
-  void RequestKeyFrame() { source_->RequestKeyFrame(); }
-
 protected:
   H264AccessUnitFramer(UsageEnvironment &env, QueueSource *source)
       : H264VideoStreamDiscreteFramer(env, source, False, False),
@@ -499,8 +503,6 @@ public:
                                       QueueSource *source) {
     return new H265AccessUnitFramer(env, source);
   }
-
-  void RequestKeyFrame() { source_->RequestKeyFrame(); }
 
 protected:
   H265AccessUnitFramer(UsageEnvironment &env, QueueSource *source)
@@ -524,7 +526,9 @@ public:
 
 protected:
   OneKVMSubsession(UsageEnvironment &env, Codec codec, EncodedHub &hub)
-      : OnDemandServerMediaSubsession(env, True), codec_(codec), hub_(hub) {}
+      // With a shared sink, PLAY attaches a new destination even in the
+      // middle of a fragmented picture. Only share the encoded subscription.
+      : OnDemandServerMediaSubsession(env, False), codec_(codec), hub_(hub) {}
 
   ~OneKVMSubsession() override { delete[] aux_sdp_line_; }
 
@@ -543,26 +547,6 @@ protected:
       return H264VideoRTPSink::createNew(envir(), groupsock, payload_type);
     }
     return H265VideoRTPSink::createNew(envir(), groupsock, payload_type);
-  }
-
-  void startStream(
-      unsigned client_session_id, void *stream_token,
-      TaskFunc *rtcp_rr_handler, void *rtcp_rr_handler_client_data,
-      unsigned short &rtp_sequence, unsigned &rtp_timestamp,
-      ServerRequestAlternativeByteHandler *alternative_byte_handler,
-      void *alternative_byte_handler_client_data) override {
-    OnDemandServerMediaSubsession::startStream(
-        client_session_id, stream_token, rtcp_rr_handler,
-        rtcp_rr_handler_client_data, rtp_sequence, rtp_timestamp,
-        alternative_byte_handler, alternative_byte_handler_client_data);
-    auto *source = getStreamSource(stream_token);
-    if (source == nullptr)
-      return;
-    if (codec_ == Codec::kH264) {
-      static_cast<H264AccessUnitFramer *>(source)->RequestKeyFrame();
-    } else {
-      static_cast<H265AccessUnitFramer *>(source)->RequestKeyFrame();
-    }
   }
 
   char const *getAuxSDPLine(RTPSink *sink, FramedSource *source) override {
@@ -661,8 +645,8 @@ struct IdleMonitor {
 };
 } // namespace
 
-bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
-                   bool audio_available,
+bool RunRTSPServer(const Config &config, const Identity &identity,
+                   const VideoInfo &info,
                    EventLoopWatchVariable &exit_flag, std::atomic<bool> &fatal,
                    std::string &fatal_error, std::string &error,
                    int listen_fd, int listen_family) {
@@ -683,7 +667,7 @@ bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
     auth = std::make_unique<UserAuthenticationDatabase>();
     auth->addUserRecord(config.username.c_str(), config.password.c_str());
   }
-  auto *server = BoundRTSPServer::Create(*environment, config, identity, codec,
+  auto *server = BoundRTSPServer::Create(*environment, config, identity, info.codec,
                                          auth.get(), error, listen_fd, listen_family);
   if (server == nullptr) {
     environment->reclaim();
@@ -694,12 +678,13 @@ bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
   std::string stream_name = config.path;
   while (!stream_name.empty() && stream_name.front() == '/')
     stream_name.erase(0, 1);
-  EncodedHub hub(config, identity, codec, audio_available, fatal, fatal_error);
+  EncodedHub hub(config, identity, info.codec, info.audio_available, fatal,
+                 fatal_error);
   auto *session =
       ServerMediaSession::createNew(*environment, stream_name.c_str(),
                                     stream_name.c_str(), "OneKVM");
-  session->addSubsession(OneKVMSubsession::Create(*environment, codec, hub));
-  if (audio_available)
+  session->addSubsession(OneKVMSubsession::Create(*environment, info.codec, hub));
+  if (info.audio_available)
     session->addSubsession(OneKVMAudioSubsession::Create(*environment, hub));
   server->addServerMediaSession(session);
   OutPacketBuffer::maxSize = 2U << 20;

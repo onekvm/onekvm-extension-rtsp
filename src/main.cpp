@@ -91,14 +91,20 @@ int Run(int argc, char **argv) {
     return 1;
   }
   onekvm::rtsp::VideoInfo info;
-  const auto codec = config.codec == "h265" ? onekvm::rtsp::Codec::kH265
-                                             : onekvm::rtsp::Codec::kH264;
-  if (!onekvm::rtsp::QueryVideoInfo(config.media_socket, identity, codec, info,
-                                    error)) {
-    std::cerr << "onekvm-protocol-rtsp: query independent video stream: " << error
+  const auto requested = config.codec == "h265" ? onekvm::rtsp::Codec::kH265
+                                                : onekvm::rtsp::Codec::kH264;
+  if (!onekvm::rtsp::QueryVideoInfo(config.media_socket, identity, requested,
+                                    info, error)) {
+    std::cerr << "onekvm-protocol-rtsp: query video stream: " << error
               << '\n';
     return 1;
   }
+  // Core can share a primary encoder whose codec differs from the preference.
+  // The SDP, RTP sink and encoded subscription must all use the same codec.
+  if (info.codec != requested)
+    std::cerr << "onekvm-protocol-rtsp: requested " << config.codec
+              << ", streaming shared " << onekvm::rtsp::CodecName(info.codec)
+              << '\n';
   if (!onekvm::rtsp::ValidateConfig(config, error)) {
     std::cerr << "onekvm-protocol-rtsp: " << error << '\n';
     return 1;
@@ -116,7 +122,7 @@ int Run(int argc, char **argv) {
 
   std::atomic<bool> fatal{false};
   std::atomic<bool> capability_monitor_stop{false};
-  std::atomic<bool> audio_capability_changed{false};
+  std::atomic<bool> tracks_changed{false};
   std::string fatal_error;
   std::thread capability_monitor([&] {
     while (!capability_monitor_stop.load()) {
@@ -126,22 +132,22 @@ int Run(int argc, char **argv) {
         return;
       onekvm::rtsp::VideoInfo current;
       std::string query_error;
-      if (onekvm::rtsp::QueryVideoInfo(config.media_socket, identity, codec,
+      if (onekvm::rtsp::QueryVideoInfo(config.media_socket, identity, requested,
                                        current, query_error) &&
-          current.audio_available != info.audio_available) {
-        audio_capability_changed.store(true);
+          !current.SameTracks(info)) {
+        tracks_changed.store(true);
         kill(getpid(), SIGTERM);
         return;
       }
     }
   });
   const bool ran = onekvm::rtsp::RunRTSPServer(
-      config, identity, codec, info.audio_available, exit_flag, fatal,
-      fatal_error, error, listen_fd, listen_family);
+      config, identity, info, exit_flag, fatal, fatal_error, error, listen_fd,
+      listen_family);
   capability_monitor_stop.store(true);
   capability_monitor.join();
-  if (audio_capability_changed.load()) {
-    std::cerr << "onekvm-protocol-rtsp: USB audio capability changed; restarting\n";
+  if (tracks_changed.load()) {
+    std::cerr << "onekvm-protocol-rtsp: media tracks changed, restarting\n";
     return 1;
   }
   if (!ran) {
