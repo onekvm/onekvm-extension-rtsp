@@ -1,6 +1,6 @@
 SUMMARY = "OneKVM RTSP protocol extension"
 HOMEPAGE = "https://github.com/onekvm/onekvm-extension-rtsp"
-LICENSE = "GPL-3.0-only & LGPL-3.0-only"
+LICENSE = "GPL-3.0-only & LGPL-3.0-or-later"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464 \
                     file://LICENSES/live555-LGPL-3.0.txt;md5=e6a600fd5e1d9cbde2d983680233ad02"
 PR = "r3"
