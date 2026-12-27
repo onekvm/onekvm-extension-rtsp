@@ -645,8 +645,8 @@ struct IdleMonitor {
 };
 } // namespace
 
-bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
-                   bool audio_available,
+bool RunRTSPServer(const Config &config, const Identity &identity,
+                   const VideoInfo &info,
                    EventLoopWatchVariable &exit_flag, std::atomic<bool> &fatal,
                    std::string &fatal_error, std::string &error,
                    int listen_fd, int listen_family) {
@@ -667,7 +667,7 @@ bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
     auth = std::make_unique<UserAuthenticationDatabase>();
     auth->addUserRecord(config.username.c_str(), config.password.c_str());
   }
-  auto *server = BoundRTSPServer::Create(*environment, config, identity, codec,
+  auto *server = BoundRTSPServer::Create(*environment, config, identity, info.codec,
                                          auth.get(), error, listen_fd, listen_family);
   if (server == nullptr) {
     environment->reclaim();
@@ -678,12 +678,13 @@ bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
   std::string stream_name = config.path;
   while (!stream_name.empty() && stream_name.front() == '/')
     stream_name.erase(0, 1);
-  EncodedHub hub(config, identity, codec, audio_available, fatal, fatal_error);
+  EncodedHub hub(config, identity, info.codec, info.audio_available, fatal,
+                 fatal_error);
   auto *session =
       ServerMediaSession::createNew(*environment, stream_name.c_str(),
                                     stream_name.c_str(), "OneKVM");
-  session->addSubsession(OneKVMSubsession::Create(*environment, codec, hub));
-  if (audio_available)
+  session->addSubsession(OneKVMSubsession::Create(*environment, info.codec, hub));
+  if (info.audio_available)
     session->addSubsession(OneKVMAudioSubsession::Create(*environment, hub));
   server->addServerMediaSession(session);
   OutPacketBuffer::maxSize = 2U << 20;

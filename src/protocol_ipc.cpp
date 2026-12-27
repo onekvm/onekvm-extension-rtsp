@@ -505,13 +505,13 @@ bool QueryVideoInfo(const std::string &socket_path, const Identity &identity,
   close(fd);
   if (!read)
     return false;
-  if (frame.size != 0 || frame.width == 0 || frame.height == 0 ||
-      frame.duration_us == 0 || frame.codec == Codec::kMJPEG) {
+  const VideoInfo current{frame.codec, frame.width, frame.height,
+                          frame.duration_us, frame.audio_available};
+  if (frame.size != 0 || !current.Supported()) {
     error = "invalid protocol video metadata";
     return false;
   }
-  info = VideoInfo{frame.codec, frame.width, frame.height, frame.duration_us,
-                   frame.audio_available};
+  info = current;
   return true;
 }
 
@@ -727,7 +727,7 @@ void MediaSubscription::Run() {
         waiting_for_keyframe = false;
       }
       if (frame.codec != profile_.codec) {
-        fatal_callback_(std::string("independent video codec changed from ") +
+        fatal_callback_(std::string("video codec changed from ") +
                         CodecName(profile_.codec) + " to " + CodecName(frame.codec));
         stopping_.store(true);
         break;

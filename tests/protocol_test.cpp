@@ -11,6 +11,29 @@ namespace {
 using onekvm::rtsp::NalPacket;
 using onekvm::rtsp::VideoQueue;
 
+bool TestTrackSelection() {
+  using onekvm::rtsp::Codec;
+  using onekvm::rtsp::VideoInfo;
+  const VideoInfo h264{Codec::kH264, 1920, 1080, 16667, true};
+  auto current = h264;
+  current.duration_us = 33333;
+  if (!current.Supported() || !current.SameTracks(h264))
+    return false;
+  current.codec = Codec::kH265;
+  if (!current.Supported() || current.SameTracks(h264))
+    return false;
+  current = h264;
+  current.audio_available = false;
+  if (current.SameTracks(h264))
+    return false;
+  for (auto codec : {Codec::kMJPEG, Codec::kOpus, static_cast<Codec>(0)}) {
+    current.codec = codec;
+    if (current.Supported())
+      return false;
+  }
+  return !VideoInfo{}.Supported();
+}
+
 std::vector<NalPacket> Picture(bool keyframe, std::vector<std::uint8_t> bytes) {
   auto owner = std::make_shared<std::vector<std::uint8_t>>(std::move(bytes));
   std::vector<NalPacket> packets;
@@ -101,6 +124,10 @@ bool ExpectSpans(const std::vector<std::uint8_t> &payload,
 } // namespace
 
 int main() {
+  if (!TestTrackSelection()) {
+    std::cerr << "invalid RTSP track selection from video metadata\n";
+    return 1;
+  }
   if (!TestInFlightKeyframe() || !TestQueueOverrun() || !TestLateJoin()) {
     std::cerr << "failed to preserve complete access units under backpressure\n";
     return 1;

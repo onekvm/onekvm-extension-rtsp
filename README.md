@@ -50,9 +50,11 @@ the bind address to one reachable by your client, connect to:
 rtsp://<your-onekvm-host>:8554/onekvm
 ```
 
-The default request is H.264 at 60 FPS. With a shared H.264 or H.265 stream,
-the actual rate follows the device encoder. Set the limit in the device video
-settings to cap all clients sharing that stream. A maximum bitrate of `0`, QP
+The default request is H.264 at 60 FPS. When the device shares its main
+encoder, RTSP uses that encoder's active codec and frame rate. Select H.264
+or H.265 and the frame rate limit in the device video settings to change
+them for all clients sharing the stream. Reconnect after switching codecs.
+A maximum bitrate of `0`, QP
 values of `0`, and a GOP value of `0` leave those encoder choices automatic.
 The quality budget scales the video resources available to this consumer from
 0.1 to 1.0.

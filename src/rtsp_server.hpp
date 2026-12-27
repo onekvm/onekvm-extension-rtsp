@@ -10,8 +10,8 @@
 
 namespace onekvm::rtsp {
 
-bool RunRTSPServer(const Config &config, const Identity &identity, Codec codec,
-                   bool audio_available,
+bool RunRTSPServer(const Config &config, const Identity &identity,
+                   const VideoInfo &info,
                    EventLoopWatchVariable &exit_flag, std::atomic<bool> &fatal,
                    std::string &fatal_error, std::string &error,
                    int listen_fd = -1, int listen_family = 0);
