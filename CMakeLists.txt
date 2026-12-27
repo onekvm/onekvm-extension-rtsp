@@ -53,7 +53,8 @@ configure_file(manifest.json.in manifest.json @ONLY)
 
 install(TARGETS onekvm-protocol-rtsp RUNTIME DESTINATION bin)
 install(FILES web/page.json DESTINATION web)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" DESTINATION .)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" LICENSE NOTICE DESTINATION .)
+install(FILES LICENSES/live555-LGPL-3.0.txt DESTINATION LICENSES)
 
 option(ONEKVM_BUILD_TESTS "Build OneKVM RTSP unit tests" OFF)
 if(ONEKVM_BUILD_TESTS)
